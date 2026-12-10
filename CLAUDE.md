@@ -10,6 +10,11 @@ This file is the short operating manual. What is built and what is next: the roa
 - Everything committed (code, comments, KDoc, docs, ADRs, commit messages, PR and issue text) is **English**.
 - After each task, give the owner a 3–5 line Russian summary: what was done, how to check, what is left.
 
+## Working with the owner
+
+- A question from the owner is a question: explain, and say what could be done better. Act (edit, commit, push, open or close a pull request, change a setting) only when the owner says so directly.
+- When something is unclear, or there is a doubt about what is wanted, ask, and wait for the answer before going on.
+
 ## Commands
 
 ```text
@@ -56,9 +61,17 @@ One Gradle project, package `io.github.esseckers.pursuitofwind.server`:
 8. Verify library APIs and versions with official docs before using them. Versions live in `gradle/libs.versions.toml`; a library shared with the client (Ktor, kotlinx.serialization) keeps the client's version.
 9. Kite sizing and verdicts are decision support, not safety advice.
 
+## Conventions
+
+- Inside a class or an object, what is not private (public or internal) comes first, what is private after it, and the companion object last. detekt's `ClassOrdering` already asks for properties and `init` blocks, then secondary constructors, then functions, then the companion object; the order by visibility holds within each of those groups, and nothing checks it but the author and the reviewer.
+- No place name that is politically disputed or sensitive in code, tests, documentation, examples or commit messages. An example takes a place nobody argues about.
+
 ## Workflow
 
-Every change goes through a branch and a pull request; the owner reviews and merges. A merge to `main` that passes CI is deployed to the staging on Railway by the same job (ADR 0003), so `main` is always what the staging runs. Run `./scripts/check.sh` before every PR. Use Conventional Commits. Write an ADR in `docs/adr` for a decision a reviewer would ask "why this way?" about.
+Every change goes through a branch and a pull request; the owner reviews and merges. A merge to `main` that passes CI is deployed to the staging on Railway by the same job (ADR 0003), so `main` is always what the staging runs. Use Conventional Commits. Write an ADR in `docs/adr` for a decision a reviewer would ask "why this way?" about.
+
+- One commit for one item of work. A fix that comes out of a review goes into the commit it belongs to (`git commit --fixup <commit>`, then `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash origin/main`), not on top of the branch as a commit of its own. That rewrites the pull request's own branch, which is pushed with `git push --force-with-lease`; `main` is never force-pushed.
+- Before a PR: `./scripts/check.sh`, and a review by an agent that did not write the change and only reads: the `code-reviewer` subagent, which the client repository defines, when the session has it.
 
 ## Environment notes
 
