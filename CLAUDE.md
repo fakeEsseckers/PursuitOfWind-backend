@@ -33,26 +33,32 @@ One Gradle project, package `io.github.esseckers.pursuitofwind.server`:
 | --- | --- |
 | `Main.kt`, `ServerConfig.kt` | the start, and the configuration read from environment variables |
 | `Application.kt` | `Application.module()`: what every route shares, and the routes |
-| `api/` | the HTTP side of the contract: problem bodies now, routes as they arrive |
-| `db/` | `Database` (connection pool, migration runner) and `DatabaseConfig` (`DATABASE_URL`) |
+| `api/` | the HTTP side of the contract: `open` / `signedIn` / `changing` register a handler for an `ApiRoute`, `Api` is what handlers share, `Idempotency` keeps answers under `Idempotency-Key`, `body` reads a request and `respondJson` answers with a DTO, `ProblemException` and `respondProblem` answer failures, one `*Routes.kt` per tag of the contract |
+| `auth/` | `Sessions` (sign-in, token pairs, who an access token belongs to) and `Credentials` (tokens, ids, hashes) |
+| `profile/`, `spot/` | one package per slice of the contract, shaped the same way: `ProfileRules` / `SpotRules` (the contract's limits) and `Profiles` / `Spots` (the tables) |
+| `crew/` | `Crews` (crews and members; a change in a crew holds the crew's row), `CrewFeed` (what happened in a crew, in the order it happened), `People` (a user as others see them) and `CrewRules` (the contract's limits, invite codes) |
+| `ride/` | `Rides` (rides and who has a seat; a ride is read whole in one statement) and `RideRules` (the contract's rules for a ride's plan) |
+| `device/` | `PushTokens` (where each rider's device is reached with a push; nothing is sent yet) |
+| `forecast/` | `OpenMeteo` (the source, behind `ForecastSource`) and `Forecasts` (the forecast of a place, kept for an hour and shared by the spots there; what to do while the source fails) |
+| `db/` | `Database` (connection pool, migration runner, `transaction { handle -> }` and `read { handle -> }` for queries) and `DatabaseConfig` (`DATABASE_URL`) |
 | `src/main/resources/db/migration` | the schema: SQL migrations, applied in order at start |
 | `src/test/kotlin` | tests through `testApplication` (`serverTest`), real HTTP handling in memory on a real PostgreSQL (`TestPostgres`) |
 
 ## Hard rules
 
-1. Contract first, and the contract lives in the client repository. The server never answers with a route, field, status or problem code that `api/openapi.yaml` of the pinned client release does not have. A change to the API starts there: contract, DTOs, fake backend, a client release, then this server.
-2. Verdicts, windows and kite sizes come from the `windengine` artifact. No decision rule is written or adjusted here.
-3. JSON is `ContractJson`. Every failed call answers with a problem body (`respondProblem`) whose `code` is one of the contract's `ProblemCode`s, with the status and title the client's in-app fake backend uses for the same case; an unexpected failure tells the client nothing about the inside.
+1. Contract first, and the contract lives in the client repository. The server never answers with a route, field, status or problem code that `api/openapi.yaml` of the pinned client release does not have. A change to the API starts there: contract, DTOs, fake backend, a client release, then this server. A handler is registered for an `ApiRoute` (`open`, `signedIn`, `changing`), never for a path written by hand, and reads and writes the contract's DTOs. An operation that changes something is registered with `changing`: its handler runs in one transaction and returns an `Answer`, which is what makes `Idempotency-Key` work (ADR 0006). The limits of a request are the contract's `ApiLimits`, checked with `check422`. The ids in a path are checked against the contract's form by `signedIn` and `changing` before a handler runs, so nothing else from a path reaches SQL.
+2. Verdicts, windows, kite sizes and the sectors of a spot come from the `windengine` artifact. No decision rule is written or adjusted here, and what the engine derives (a spot's sectors from the direction of its water) is not stored.
+3. JSON is `ContractJson`. A handler reads the body with `body(type)` (or `Change.body`), which stops at 64 KB, and answers through `respondJson` or an `Answer`; never `call.receive` or `call.respond`, which depend on the call's headers. A line of text a person types is checked with `requireText`. Every failed call answers with a problem body (`respondProblem`) whose `code` is one of the contract's `ProblemCode`s, with the status and title the client's in-app fake backend uses for the same case; an unexpected failure tells the client nothing about the inside.
 4. No secrets in the repository or the image. Tokens, passwords and addresses come from environment variables or CI secrets.
-5. Configuration is read once at start through `ServerConfig`; a wrong value stops the start and names the variable.
-6. What the API does is tested through HTTP (`serverTest`), not around it, and on a real PostgreSQL (`TestPostgres`): no in-memory substitute, no mocked repository. Configuration and the database wrapper have tests of their own.
-7. The schema changes only through SQL migrations in `src/main/resources/db/migration`, in the server's own schema `pursuitofwind`. A migration that has reached `main` is never edited; a new one is added. A credential (an installation id, a token) is stored as its hash, never as itself.
+5. Configuration is read once at start through `ServerConfig`; a wrong value stops the start and names the variable. The time comes only from the `Clock` given to `module`, so a test can set it.
+6. What the API does is tested through HTTP (`serverTest`), not around it, and on a real PostgreSQL (`TestPostgres`): no in-memory substitute, no mocked repository. A service the server calls is faked at the HTTP layer too (`FakeOpenMeteo`), so the server's own client and adapter run in every test. Configuration and the database wrapper have tests of their own.
+7. Queries are SQL as written, run through `Database.transaction` or `Database.read` (JDBI); rows are mapped by hand (ADR 0004). The schema changes only through SQL migrations in `src/main/resources/db/migration`, in the server's own schema `pursuitofwind`. A migration that has reached `main` is never edited; a new one is added. A credential (an installation id, a token) is stored as its hash, never as itself. A change in a crew or to one of its rides holds the crew first (`Crews.ofMember(held = true)`, `Crews.join`) and says what happened through `CrewFeed.add`, which is what keeps the feed in the order things happened (ADR 0008).
 8. Verify library APIs and versions with official docs before using them. Versions live in `gradle/libs.versions.toml`; a library shared with the client (Ktor, kotlinx.serialization) keeps the client's version.
 9. Kite sizing and verdicts are decision support, not safety advice.
 
 ## Workflow
 
-Every change goes through a branch and a pull request; the owner reviews and merges. Run `./scripts/check.sh` before every PR. Use Conventional Commits. Write an ADR in `docs/adr` for a decision a reviewer would ask "why this way?" about.
+Every change goes through a branch and a pull request; the owner reviews and merges. A merge to `main` that passes CI is deployed to the staging on Railway by the same job (ADR 0003), so `main` is always what the staging runs. Run `./scripts/check.sh` before every PR. Use Conventional Commits. Write an ADR in `docs/adr` for a decision a reviewer would ask "why this way?" about.
 
 ## Environment notes
 

@@ -8,7 +8,13 @@ It implements the API the app already speaks. The contract (`api/openapi.yaml`),
 
 ## Status
 
-A running skeleton on its database: the process connects to PostgreSQL, brings the schema to its version, answers `GET /health`, and answers every other path with the contract's problem body. The API arrives one slice of the contract at a time; see the [roadmap](#roadmap).
+The whole API of the contract, on its database: the process connects to PostgreSQL, brings the schema to its version, signs installations in (`POST /v1/auth/anonymous`, `POST /v1/auth/refresh`), keeps the rider's profile (`GET` and `PUT /v1/me/profile`), the catalog of spots and each rider's own list of them (`/v1/spots`, `/v1/me/spots`), gives each spot's hourly forecast per weather model (`GET /v1/spots/{spotId}/forecast`), keeps crews that riders create and join by invite code, with their members and their feed of events (`/v1/crews`, `/v1/me/crews`), and the rides crew members offer each other, with their seats (`/v1/crews/{crewId}/rides`, `/v1/rides/{rideId}`), takes the push token of a rider's device (`PUT /v1/me/push-token`), and answers every path the contract does not have with its problem body. Every operation of the contract is served; what is next is in the [roadmap](#roadmap).
+
+## Weather data
+
+Forecasts come from [Open-Meteo](https://open-meteo.com/) ([ADR 0007](docs/adr/0007-forecasts-from-open-meteo-kept-per-place.md)): the wind of the ECMWF, ICON and GFS models, and precipitation, temperature and sun times. Weather data by Open-Meteo.com, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+The server uses the free tier, which is for non-commercial use and allows under 10,000 calls a day. A forecast is fetched when somebody asks for it, at most once an hour for a place (about a kilometre across), and every spot there shares it. While Open-Meteo does not answer, the app gets the last forecast the server has.
 
 ## Run it
 
@@ -91,12 +97,30 @@ docker run --rm --publish 8080:8080 --env DATABASE_URL=postgresql://user:passwor
 
 The image gives the JVM up to 75% of the container's memory for its heap (`JAVA_OPTS` in the `Dockerfile`); a host can set its own `JAVA_OPTS`.
 
+## Staging
+
+Every push to `main` that passes CI is deployed to a staging on Railway ([ADR 0003](docs/adr/0003-deploying-the-staging-from-ci.md)): the CI job uploads the `Dockerfile` and the tested distribution with the Railway CLI, and Railway builds and runs the image. Pull requests are never deployed.
+
+It needs, once:
+
+- on Railway, a project with a PostgreSQL and a service named `PursuitOfWind-backend` with no repository connected, and on that service the variable `DATABASE_URL` set to `${{Postgres.DATABASE_URL}}`;
+- in this repository, the secret `RAILWAY_TOKEN`: a project token of that Railway project.
+
+Without the secret the job deploys nothing and says so.
+
 ## Layout
 
 | Path | What is there |
 | --- | --- |
 | `src/main/kotlin/.../server` | the application: start, configuration, what every route shares |
-| `src/main/kotlin/.../server/api` | the HTTP side of the contract: problem bodies now, routes as they arrive |
+| `src/main/kotlin/.../server/api` | the HTTP side of the contract: routes registered by the contract's operation, problem bodies |
+| `src/main/kotlin/.../server/auth` | who a call is made as: sign-in, token pairs, the check of an access token |
+| `src/main/kotlin/.../server/profile` | the rider's profile: its rules and its table |
+| `src/main/kotlin/.../server/spot` | the catalog of spots and the spots a rider follows: rules and tables |
+| `src/main/kotlin/.../server/crew` | crews, their members and the feed of what happened in a crew |
+| `src/main/kotlin/.../server/ride` | the rides of a crew and who has a seat in them |
+| `src/main/kotlin/.../server/device` | the push token of each rider's device |
+| `src/main/kotlin/.../server/forecast` | the source of forecasts (Open-Meteo) and the forecast kept per place |
 | `src/main/kotlin/.../server/db` | the connection pool and the migration runner |
 | `src/main/resources/db/migration` | the schema, as SQL migrations applied in order |
 | `src/test/kotlin` | tests through real HTTP handling in memory, on a real PostgreSQL |
@@ -108,10 +132,13 @@ The image gives the JVM up to 75% of the container's memory for its heap (`JAVA_
 - [x] Skeleton: Ktor, the client's artifacts, configuration, health, image, CI
 - [x] PostgreSQL: connection pool, SQL migrations applied at start, tests on a real database
 - [ ] Contract tests against the `openapi.yaml` of the pinned client release
-- [ ] Sign-in and tokens, validation problems, `Idempotency-Key`
-- [ ] Profile and spots
-- [ ] Real forecasts: source adapter, cache, scheduler, endpoint
-- [ ] Crews, rides, seats, the event feed
-- [ ] Push token intake
-- [ ] Staging deployment, contract tests against it, debug builds of the app on it
+- [x] Sign-in and tokens: anonymous by installation id, rotating refresh tokens, validation problems
+- [x] Profile, with `Idempotency-Key` for calls that change something
+- [x] Spots: the catalog and a rider's own list
+- [x] Real forecasts: Open-Meteo adapter, a forecast kept per place, the endpoint
+- [x] Crews: creating one, joining by invite code, members, the event feed
+- [x] Rides and seats: offering, cancelling, taking and giving back a seat, each told in the crew's feed
+- [x] Push token intake: the token is kept, nothing is sent to it yet
+- [x] Staging: every merge to `main` deployed to Railway
+- [ ] Contract tests against the staging, debug builds of the app on it
 - [ ] Production environment; server-side window evaluation and push notifications
