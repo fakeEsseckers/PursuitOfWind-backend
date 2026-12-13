@@ -4,13 +4,22 @@ import io.github.esseckers.pursuitofwind.contract.ApiRoute
 import io.github.esseckers.pursuitofwind.contract.AuthTokensDto
 import io.github.esseckers.pursuitofwind.contract.ProblemCode
 import io.github.esseckers.pursuitofwind.contract.RiderProfileDto
+import io.github.esseckers.pursuitofwind.server.auth.InstallationKey
 import io.github.esseckers.pursuitofwind.server.auth.Sessions
 import io.github.esseckers.pursuitofwind.server.db.Database
 import io.github.esseckers.pursuitofwind.server.testing.TestPostgres
 import io.github.esseckers.pursuitofwind.server.testing.TestServer
+import io.github.esseckers.pursuitofwind.server.testing.fingerprintHex
+import io.github.esseckers.pursuitofwind.server.testing.installations
 import io.github.esseckers.pursuitofwind.server.testing.json
+import io.github.esseckers.pursuitofwind.server.testing.keptUnderTestKey
+import io.github.esseckers.pursuitofwind.server.testing.keyedHex
 import io.github.esseckers.pursuitofwind.server.testing.problem
 import io.github.esseckers.pursuitofwind.server.testing.serverTest
+import io.github.esseckers.pursuitofwind.server.testing.sha256Hex
+import io.github.esseckers.pursuitofwind.server.testing.testKey
+import io.github.esseckers.pursuitofwind.server.testing.testKeyText
+import io.github.esseckers.pursuitofwind.server.testing.together
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -26,10 +35,10 @@ import io.ktor.http.contentType
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import java.security.MessageDigest
-import java.util.HexFormat
+import java.sql.SQLException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.days
@@ -42,6 +51,9 @@ class AuthTest {
     private val phone = "0b6c7a52-3f1e-4c8d-9a7b-5e2f1d0c4b3a"
     private val tablet = "9d3e1f60-7a2b-4c5d-8e9f-0a1b2c3d4e5f"
 
+    /** What stands in the way of a start, for [together]: the table every start takes for itself. */
+    private val theUsers = "lock table ${Database.SCHEMA}.users in access exclusive mode"
+
     private suspend fun TestServer.post(
         operation: ApiRoute,
         body: String,
@@ -50,6 +62,12 @@ class AuthTest {
             contentType(ContentType.Application.Json)
             setBody(body)
         }
+
+    /** Puts users in the database as a build from before the key left them: the bare SHA-256 of each installation id. */
+    private fun TestServer.leftBare(vararg users: Pair<String, String>) {
+        val rows = users.joinToString { (id, installationId) -> "('$id', decode('${sha256Hex(installationId)}', 'hex'), 'ANDROID', now())" }
+        TestPostgres.execute(database, "insert into ${Database.SCHEMA}.users (id, installation_sha256, platform, created_at) values $rows")
+    }
 
     private suspend fun TestServer.signIn(
         installationId: String = phone,
@@ -103,8 +121,6 @@ class AuthTest {
         assertEquals(HttpStatusCode.UnprocessableEntity, status, bodyAsText())
         assertEquals(ProblemCode.VALIDATION_FAILED, problem().code)
     }
-
-    private fun sha256(text: String): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
 
     @Test
     fun `the first sign-in of an installation makes a user and hands out tokens for an hour`() =
@@ -280,23 +296,78 @@ class AuthTest {
         }
 
     @Test
-    fun `the database holds hashes of the credentials and none of them as it was given`() =
+    fun `the database holds the installation id under the key, hashes of the tokens, and none of them as it was given`() =
         serverTest {
             val alex = tokens()
             val schema = Database.SCHEMA
 
+            assertEquals(listOf(keptUnderTestKey(phone)), installations(database))
+            val bare = "select count(*) from $schema.users where installation_sha256 is not null"
+            assertEquals(listOf("0"), TestPostgres.strings(database, bare))
             assertEquals(
-                listOf(sha256(phone)),
-                TestPostgres.strings(database, "select encode(installation_id_hash, 'hex') from $schema.users"),
-            )
-            assertEquals(
-                listOf(sha256(alex.accessToken)),
+                listOf(sha256Hex(alex.accessToken)),
                 TestPostgres.strings(database, "select encode(token_hash, 'hex') from $schema.access_tokens"),
             )
             assertEquals(
-                listOf(sha256(alex.refreshToken)),
+                listOf(sha256Hex(alex.refreshToken)),
                 TestPostgres.strings(database, "select encode(token_hash, 'hex') from $schema.refresh_tokens"),
             )
+        }
+
+    @Test
+    fun `installations kept before the key go under it once, however many servers start together, and stay the same users`() =
+        serverTest {
+            leftBare("usr_phone" to phone, "usr_tablet" to tablet)
+
+            Database(database).use { direct ->
+                val starting = Sessions(direct, clock, testKey())
+                together(theUsers, List(2) { suspend { starting.adoptKey() } })
+                starting.adoptKey()
+            }
+
+            assertEquals(listOf(keptUnderTestKey(phone), keptUnderTestKey(tablet)), installations(database))
+            val phoneAgain = signIn(phone)
+            assertEquals(HttpStatusCode.OK, phoneAgain.status)
+            assertEquals("usr_phone", phoneAgain.json(AuthTokensDto.serializer()).userId)
+            assertEquals("usr_tablet", tokens(tablet).userId)
+        }
+
+    @Test
+    fun `of two servers that start together with different keys one stops, and every installation is under the other's key`() =
+        serverTest {
+            leftBare("usr_phone" to phone, "usr_tablet" to tablet)
+            val keys = listOf(0, 100)
+
+            val started =
+                Database(database).use { direct ->
+                    val starts = keys.map { first -> Sessions(direct, clock, InstallationKey.parse(testKeyText(first))) }
+                    together(theUsers, starts.map { starting -> suspend { runCatching { starting.adoptKey() } } })
+                }
+
+            val stopped = started.mapNotNull { it.exceptionOrNull() }.single()
+            assertTrue(stopped is IllegalStateException && "INSTALLATION_KEY" in stopped.message.orEmpty(), stopped.toString())
+            val under = keys[started.indexOfFirst { it.isSuccess }]
+            assertEquals(listOf(keptUnderTestKey(phone, under), keptUnderTestKey(tablet, under)), installations(database))
+        }
+
+    @Test
+    fun `a user is kept in one form, bare or under a key that the row names, and never in between`() =
+        serverTest {
+            val columns = "id, installation_sha256, installation_keyed, keyed_under, platform, created_at"
+            val users = "insert into ${Database.SCHEMA}.users ($columns)"
+            val bare = "decode('${sha256Hex(phone)}', 'hex')"
+            val keyed = "decode('${keyedHex(phone)}', 'hex')"
+            val under = "decode('${fingerprintHex()}', 'hex')"
+
+            val refused =
+                listOf("$bare, $keyed, $under", "null, null, null", "null, $keyed, null", "$bare, null, $under").map { installation ->
+                    assertFailsWith<SQLException>(installation) {
+                        TestPostgres.execute(database, "$users values ('usr_new', $installation, 'IOS', now())")
+                    }.sqlState
+                }
+
+            assertEquals(List(refused.size) { CHECK_VIOLATION }, refused)
+            assertEquals(emptyList(), installations(database))
         }
 
     @Test
@@ -308,11 +379,11 @@ class AuthTest {
             val dana = tokens(tablet)
 
             assertEquals(
-                listOf(sha256(dana.accessToken)),
+                listOf(sha256Hex(dana.accessToken)),
                 TestPostgres.strings(database, "select encode(token_hash, 'hex') from ${Database.SCHEMA}.access_tokens"),
             )
             assertEquals(
-                listOf(sha256(dana.refreshToken)),
+                listOf(sha256Hex(dana.refreshToken)),
                 TestPostgres.strings(database, "select encode(token_hash, 'hex') from ${Database.SCHEMA}.refresh_tokens"),
             )
         }
@@ -335,4 +406,9 @@ class AuthTest {
             whoAmI(pairs.last().accessToken).assertSignedIn()
             assertEquals(HttpStatusCode.OK, refresh(pairs[2].refreshToken).status)
         }
+
+    private companion object {
+        /** PostgreSQL's code for a row that a check of its table refuses. */
+        const val CHECK_VIOLATION = "23514"
+    }
 }

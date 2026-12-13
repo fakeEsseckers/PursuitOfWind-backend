@@ -38,6 +38,6 @@ The first staging runs on Railway, which hands a service its database as one `DA
 - Positive: tests and a local server need nothing installed.
 - Negative: start takes as long as the pending migrations; a long migration will need care (it holds up the deploy).
 - Negative: the test binaries add about 150 megabytes of downloads to the first build, and cannot run as root.
-- Negative: rolling back a release does not roll back its migrations; a migration has to keep the previous release working.
+- Negative: rolling back a release does not roll back its migrations; a migration has to keep the previous release working. One migration does not, on purpose: after `V9` the build before it fails its sign-ins ([ADR 0009](0009-installation-ids-under-a-key.md)).
 - Negative: the URL must be a direct connection. A transaction-mode pooler in front of PostgreSQL (PgBouncer) breaks the migration lock and the driver's prepared statements.
 - Revisit when: a migration becomes too long to run at start, or more than one service shares the database.

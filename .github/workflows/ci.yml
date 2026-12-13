@@ -71,8 +71,10 @@ jobs:
 
       - name: Start the image and ask for its health
         run: |
+          # A key made for this run: its database lives as long as this job, so nothing has to open it again.
           docker run --detach --name server --network host \
             --env DATABASE_URL=postgresql://postgres:ci-only@localhost:5432/postgres \
+            --env INSTALLATION_KEY="$(openssl rand -base64 32)" \
             pursuitofwind-backend:ci
           for attempt in $(seq 1 30); do
             if curl --silent --fail http://localhost:8080/health; then
