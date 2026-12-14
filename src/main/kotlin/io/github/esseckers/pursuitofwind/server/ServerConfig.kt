@@ -1,5 +1,6 @@
 package io.github.esseckers.pursuitofwind.server
 
+import io.github.esseckers.pursuitofwind.server.auth.InstallationKey
 import io.github.esseckers.pursuitofwind.server.db.DatabaseConfig
 
 /**
@@ -9,10 +10,13 @@ import io.github.esseckers.pursuitofwind.server.db.DatabaseConfig
  *
  * @property port the port to listen on (`PORT`, 8080 when not set).
  * @property database where the database is (`DATABASE_URL`, required).
+ * @property installationKey the key installation ids are kept under (`INSTALLATION_KEY`, required): the one secret the
+ * database's riders depend on, the same for the life of the data.
  */
 internal data class ServerConfig(
     val port: Int,
     val database: DatabaseConfig,
+    val installationKey: InstallationKey,
 ) {
     companion object {
         const val DEFAULT_PORT = 8080
@@ -22,10 +26,17 @@ internal data class ServerConfig(
         fun from(environment: Map<String, String>): ServerConfig {
             val port = environment["PORT"]?.let { it.toIntOrNull() ?: invalid("PORT", it, "a number") } ?: DEFAULT_PORT
             if (port !in PORTS) invalid("PORT", port.toString(), "between ${PORTS.first} and ${PORTS.last}")
-            val database =
-                requireNotNull(environment[DatabaseConfig.VARIABLE]) { "The environment variable ${DatabaseConfig.VARIABLE} is not set" }
-            return ServerConfig(port, DatabaseConfig.parse(database))
+            return ServerConfig(
+                port = port,
+                database = DatabaseConfig.parse(required(environment, DatabaseConfig.VARIABLE)),
+                installationKey = InstallationKey.parse(required(environment, InstallationKey.VARIABLE)),
+            )
         }
+
+        private fun required(
+            environment: Map<String, String>,
+            name: String,
+        ): String = requireNotNull(environment[name]) { "The environment variable $name is not set" }
 
         private fun invalid(
             name: String,

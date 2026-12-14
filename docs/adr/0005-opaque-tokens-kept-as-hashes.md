@@ -1,6 +1,6 @@
 # 0005. Opaque tokens, kept as hashes
 
-- Status: Accepted
+- Status: Accepted; how the installation id is kept is replaced by [ADR 0009](0009-installation-ids-under-a-key.md)
 - Date: 2026-11-23
 
 ## Context

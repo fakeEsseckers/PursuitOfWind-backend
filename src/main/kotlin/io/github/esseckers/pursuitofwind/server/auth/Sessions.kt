@@ -16,6 +16,9 @@ import kotlin.time.toJavaInstant
  *
  * - An installation id is one user, for good: signing in again is the same user with new tokens, and the tokens
  *   handed out before keep working until they expire or are used.
+ * - An installation id is kept under the server's [InstallationKey], never as itself and never as its bare hash
+ *   (ADR 0009), and each row says which key that is. [adoptKey] checks the rows against this server's key, and puts
+ *   under it what a build from before the key left, before the first sign-in.
  * - An access token works for an hour. A refresh token works once: exchanging it removes it in the same transaction
  *   that issues the next pair, so two calls with one token cannot both succeed.
  * - A refresh token nobody used for [REFRESH_TOKEN_LIFETIME] stops working. The app then signs in again with its
@@ -26,27 +29,59 @@ import kotlin.time.toJavaInstant
 internal class Sessions(
     private val database: Database,
     private val clock: Clock,
+    private val key: InstallationKey,
 ) {
+    /** Which key this server's rows are under, as each of them says. */
+    private val keyedUnder = key.fingerprint()
+
+    /**
+     * Makes the database's installations the ones kept under this server's key; the start does it before a request
+     * is taken.
+     *
+     * - Installations under another key stop the start. Signing in there would recognise nobody, and every rider
+     *   would become a new, empty user.
+     * - Installations still kept as their bare SHA-256, by a build from before the key, go under this key. A row holds
+     *   one form or the other, so none is ever put under a key twice.
+     * - One start does this at a time. Of two servers that start together with different keys, one stops.
+     */
+    suspend fun adoptKey() {
+        database.transaction { handle ->
+            // One start at a time, and no sign-in meanwhile: what is found here is still so when this ends.
+            handle.execute("lock table users in share row exclusive mode")
+            val underAnotherKey =
+                handle
+                    .createQuery("select count(*) from users where keyed_under <> :under")
+                    .bind("under", keyedUnder)
+                    .mapTo(Long::class.java)
+                    .one()
+            check(underAnotherKey == 0L) {
+                "The environment variable ${InstallationKey.VARIABLE} is not the key this database's installations are kept under"
+            }
+            putUnderKey(handle)
+        }
+    }
+
     /** Tokens for the user of [installationId], who is created if this is the installation's first sign-in. */
     suspend fun signIn(
         installationId: UUID,
         platform: PlatformDto,
     ): SignedIn {
         val now = now()
-        val installation = Credentials.hash(installationId.toString())
+        val installation = key.of(installationId)
         return database.transaction { handle ->
             // Two first sign-ins of one installation at once: the second insert waits for the first, then does nothing.
             val created =
                 handle
                     .createQuery(
                         """
-                        insert into users (id, installation_id_hash, platform, created_at)
-                        values (:id, :installation, :platform, :now)
-                        on conflict (installation_id_hash) do nothing
+                        insert into users (id, installation_keyed, keyed_under, platform, created_at)
+                        values (:id, :installation, :under, :platform, :now)
+                        on conflict (installation_keyed) do nothing
                         returning id
                         """,
                     ).bind("id", Credentials.newId("usr"))
                     .bind("installation", installation)
+                    .bind("under", keyedUnder)
                     .bind("platform", platform.name)
                     .bind("now", now.toJavaInstant())
                     .mapTo(String::class.java)
@@ -54,7 +89,7 @@ internal class Sessions(
                     .orElse(null)
             val userId =
                 created ?: handle
-                    .createQuery("select id from users where installation_id_hash = :installation")
+                    .createQuery("select id from users where installation_keyed = :installation")
                     .bind("installation", installation)
                     .mapTo(String::class.java)
                     .one()
@@ -93,6 +128,31 @@ internal class Sessions(
 
     /** The time as the API and the database both keep it: to the millisecond. */
     private fun now(): Instant = Instant.fromEpochMilliseconds(clock.now().toEpochMilliseconds())
+
+    /** Every installation still kept as its bare SHA-256 goes under the key, and the bare SHA-256 goes. */
+    private fun putUnderKey(handle: Handle) {
+        val bare =
+            handle
+                .createQuery("select id, installation_sha256 from users where installation_keyed is null")
+                .map { row, _ -> row.getString("id") to row.getBytes("installation_sha256") }
+                .list()
+        if (bare.isEmpty()) return
+        val update =
+            handle.prepareBatch(
+                """
+                update users set installation_keyed = :installation, keyed_under = :under, installation_sha256 = null
+                where id = :id and installation_keyed is null
+                """,
+            )
+        bare.forEach { (id, sha256) ->
+            update
+                .bind("id", id)
+                .bind("installation", key.ofHash(sha256))
+                .bind("under", keyedUnder)
+                .add()
+        }
+        update.execute()
+    }
 
     private fun issue(
         handle: Handle,

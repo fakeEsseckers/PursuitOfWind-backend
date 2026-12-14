@@ -19,8 +19,9 @@ internal object Credentials {
     fun newId(prefix: String): String = prefix + "_" + HexFormat.of().formatHex(randomBytes(ID_BYTES))
 
     /**
-     * What the database keeps of a credential: enough to recognise it, useless to sign in with. No salt: every
-     * credential here is itself long and random, and has to be found by this value.
+     * What the database keeps of a token: enough to recognise it, useless to sign in with. No salt: a token is long
+     * and random, and has to be found by this value. An installation id is not always that random, so its hash goes
+     * under a key before it is kept ([InstallationKey]).
      */
     fun hash(credential: String): ByteArray = MessageDigest.getInstance("SHA-256").digest(credential.toByteArray())
 

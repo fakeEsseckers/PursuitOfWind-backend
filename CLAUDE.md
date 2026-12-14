@@ -22,7 +22,7 @@ This file is the short operating manual. What is built and what is next: the roa
 ./gradlew test            # tests only
 ./gradlew ktlintFormat    # auto-fix formatting
 ./gradlew runDev          # start the server on its own embedded PostgreSQL, on PORT (8080)
-./gradlew run             # start the server on the database in DATABASE_URL
+./gradlew run             # start the server on the database in DATABASE_URL, under the key in INSTALLATION_KEY
 ./gradlew installDist     # the distribution the image packages: build/install/server
 ```
 
@@ -39,7 +39,7 @@ One Gradle project, package `io.github.esseckers.pursuitofwind.server`:
 | `Main.kt`, `ServerConfig.kt` | the start, and the configuration read from environment variables |
 | `Application.kt` | `Application.module()`: what every route shares, and the routes |
 | `api/` | the HTTP side of the contract: `open` / `signedIn` / `changing` register a handler for an `ApiRoute`, `Api` is what handlers share, `Idempotency` keeps answers under `Idempotency-Key`, `body` reads a request and `respondJson` answers with a DTO, `ProblemException` and `respondProblem` answer failures, one `*Routes.kt` per tag of the contract |
-| `auth/` | `Sessions` (sign-in, token pairs, who an access token belongs to) and `Credentials` (tokens, ids, hashes) |
+| `auth/` | `Sessions` (sign-in, token pairs, who an access token belongs to; `adoptKey` puts a database under the server's key at start), `InstallationKey` (the key installation ids are kept under, from `INSTALLATION_KEY`) and `Credentials` (tokens, ids, hashes) |
 | `profile/`, `spot/` | one package per slice of the contract, shaped the same way: `ProfileRules` / `SpotRules` (the contract's limits) and `Profiles` / `Spots` (the tables) |
 | `crew/` | `Crews` (crews and members; a change in a crew holds the crew's row), `CrewFeed` (what happened in a crew, in the order it happened), `People` (a user as others see them) and `CrewRules` (the contract's limits, invite codes) |
 | `ride/` | `Rides` (rides and who has a seat; a ride is read whole in one statement) and `RideRules` (the contract's rules for a ride's plan) |
@@ -57,7 +57,7 @@ One Gradle project, package `io.github.esseckers.pursuitofwind.server`:
 4. No secrets in the repository or the image. Tokens, passwords and addresses come from environment variables or CI secrets.
 5. Configuration is read once at start through `ServerConfig`; a wrong value stops the start and names the variable. The time comes only from the `Clock` given to `module`, so a test can set it.
 6. What the API does is tested through HTTP (`serverTest`), not around it, and on a real PostgreSQL (`TestPostgres`): no in-memory substitute, no mocked repository. A service the server calls is faked at the HTTP layer too (`FakeOpenMeteo`), so the server's own client and adapter run in every test. Configuration and the database wrapper have tests of their own.
-7. Queries are SQL as written, run through `Database.transaction` or `Database.read` (JDBI); rows are mapped by hand (ADR 0004). The schema changes only through SQL migrations in `src/main/resources/db/migration`, in the server's own schema `pursuitofwind`. A migration that has reached `main` is never edited; a new one is added. A credential (an installation id, a token) is stored as its hash, never as itself. A change in a crew or to one of its rides holds the crew first (`Crews.ofMember(held = true)`, `Crews.join`) and says what happened through `CrewFeed.add`, which is what keeps the feed in the order things happened (ADR 0008).
+7. Queries are SQL as written, run through `Database.transaction` or `Database.read` (JDBI); rows are mapped by hand (ADR 0004). The schema changes only through SQL migrations in `src/main/resources/db/migration`, in the server's own schema `pursuitofwind`. A migration that has reached `main` is never edited; a new one is added. A credential is never stored as itself: a token as its hash, an installation id under the server's key (`InstallationKey`, ADR 0009), and never as its bare hash. Each user's row names the key it is under, and the key stays with the data for good. A change in a crew or to one of its rides holds the crew first (`Crews.ofMember(held = true)`, `Crews.join`) and says what happened through `CrewFeed.add`, which is what keeps the feed in the order things happened (ADR 0008).
 8. Verify library APIs and versions with official docs before using them. Versions live in `gradle/libs.versions.toml`; a library shared with the client (Ktor, kotlinx.serialization) keeps the client's version.
 9. Kite sizing and verdicts are decision support, not safety advice.
 

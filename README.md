@@ -54,7 +54,7 @@ The Android emulator reaches a server on the same machine at `http://10.0.2.2:80
 ./gradlew test            # tests only
 ./gradlew ktlintFormat    # auto-fix formatting
 ./gradlew runDev          # start the server on its own embedded PostgreSQL, on PORT (8080)
-./gradlew run             # start the server on the database in DATABASE_URL
+./gradlew run             # start the server on the database in DATABASE_URL, under the key in INSTALLATION_KEY
 ./gradlew installDist     # the distribution the image packages: build/install/server
 ```
 
@@ -74,8 +74,26 @@ Everything a deployment decides comes from environment variables. A value that i
 | --- | --- | --- |
 | `PORT` | the port to listen on | `8080` |
 | `DATABASE_URL` | the PostgreSQL to use, as hosts hand it out: `postgresql://user:password@host:5432/name` | required |
+| `INSTALLATION_KEY` | the key installation ids are kept under: at least 32 random bytes in Base64 | required |
 
 The server connects at start and applies the migrations in `src/main/resources/db/migration` to a schema of its own, `pursuitofwind`; a database that is not there, or a migration that fails, ends the process before it takes a request. A database that is only late is waited for, up to 30 seconds. The URL must be a direct connection to PostgreSQL, not a transaction-mode pooler.
+
+### The key for installations
+
+The app signs in with an id of its installation, which is its only credential. The database keeps that id under a key it does not hold: HMAC-SHA-256 with `INSTALLATION_KEY` over the id's SHA-256 ([ADR 0009](docs/adr/0009-installation-ids-under-a-key.md)). A copy of the database without the key cannot be searched for anybody's id.
+
+Make the key once, before the first deployment, and keep a copy where the host cannot lose it. Use what `openssl` prints, nothing typed by hand:
+
+```bash
+openssl rand -base64 32
+```
+
+- The key belongs to the data for good. Every user's row says which key it is under, and a server with another key does not start on it: the start stops and names the variable. There is no changing the key yet: under another key nobody would be recognised, and every rider would start as a new, empty user. A database nobody has signed in to yet takes whatever key the server starts with, so the key is not changed there either.
+- Data that moves to another database takes its key along. Restore it into a database no server is running on, and start the server after.
+- A database from a build before the key is put under the key at the first start of a build that has it. Its riders stay who they were.
+- That start cannot be undone by going back to the older build: from the migration on, the older build fails its sign-ins rather than making new users. If a deployment of the new build fails after the migration, the older build keeps answering every call but sign-in until a fixed build is deployed.
+- A backup taken before the key still holds what the key is there to hide. Delete it once the build with the key runs.
+- `./gradlew runDev` makes a key of its own at every start, as its database lives for one run.
 
 `GET /health` answers `503` while the database does not answer. Use it as a readiness check (whether to route requests here), not as a liveness check that restarts the server: a restart does not bring a database back.
 
@@ -92,8 +110,10 @@ docker build --tag pursuitofwind-backend .
 ```
 
 ```bash
-docker run --rm --publish 8080:8080 --env DATABASE_URL=postgresql://user:password@host:5432/name pursuitofwind-backend
+docker run --rm --publish 8080:8080 --env DATABASE_URL=postgresql://user:password@host:5432/name --env INSTALLATION_KEY pursuitofwind-backend
 ```
+
+`--env INSTALLATION_KEY` without a value hands over the variable of that name from the shell, so the key is not written into the command.
 
 The image gives the JVM up to 75% of the container's memory for its heap (`JAVA_OPTS` in the `Dockerfile`); a host can set its own `JAVA_OPTS`.
 
@@ -104,6 +124,7 @@ Every push to `main` that passes CI is deployed to a staging on Railway ([ADR 00
 It needs, once:
 
 - on Railway, a project with a PostgreSQL and a service named `PursuitOfWind-backend` with no repository connected, and on that service the variable `DATABASE_URL` set to `${{Postgres.DATABASE_URL}}`;
+- on that service, the variable `INSTALLATION_KEY`, made as above and sealed, with a copy kept outside Railway: a sealed value cannot be read back, and without the key nobody's account can be reached;
 - in this repository, the secret `RAILWAY_TOKEN`: a project token of that Railway project.
 
 Without the secret the job deploys nothing and says so.
@@ -133,6 +154,7 @@ Without the secret the job deploys nothing and says so.
 - [x] PostgreSQL: connection pool, SQL migrations applied at start, tests on a real database
 - [ ] Contract tests against the `openapi.yaml` of the pinned client release
 - [x] Sign-in and tokens: anonymous by installation id, rotating refresh tokens, validation problems
+- [x] Installation ids kept under a key the database does not hold
 - [x] Profile, with `Idempotency-Key` for calls that change something
 - [x] Spots: the catalog and a rider's own list
 - [x] Real forecasts: Open-Meteo adapter, a forecast kept per place, the endpoint

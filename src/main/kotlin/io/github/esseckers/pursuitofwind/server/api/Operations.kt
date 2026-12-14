@@ -32,7 +32,7 @@ internal class Api(
     val database: Database,
     val clock: Clock,
     val forecasts: Forecasts,
-    val sessions: Sessions = Sessions(database, clock),
+    val sessions: Sessions,
 ) {
     /** The time as the API and the database both keep it: to the millisecond. */
     fun now(): Instant = Instant.fromEpochMilliseconds(clock.now().toEpochMilliseconds())
